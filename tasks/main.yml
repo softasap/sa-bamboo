@@ -1,5 +1,7 @@
 ---
-  - include_tasks: "tasks_bamboo.yml"
+- name: Bamboo | Install bamboo
+  ansible.builtin.include_tasks: tasks_bamboo.yml
 
-  - include_tasks: "tasks_bamboo_proxy.yml"
-    when: option_configure_for_proxy
+- name: Bamboo | Configure for reverse proxy
+  ansible.builtin.include_tasks: tasks_bamboo_proxy.yml
+  when: option_configure_for_proxy

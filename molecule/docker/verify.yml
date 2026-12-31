@@ -1,0 +1,81 @@
+---
+# Docker-scenario verify: same layout/version checks as the default scenario,
+# but WITHOUT systemd-dependent service asserts (role skips service start
+# when docker_test is defined). GOLD here: bamboo is started via its own
+# start script as the bamboo user and the HTTP setup-wizard marker is
+# asserted on 8085 — the full service restart loop stays in the libvirt
+# scenario.
+- name: Verify sa-bamboo installation (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+
+  pre_tasks:
+    - name: Verify | Load role defaults for the version pin
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../defaults/main.yml"
+
+    - name: Verify | Display expected version
+      ansible.builtin.debug:
+        msg: "expecting bamboo {{ bamboo_version }} on {{ ansible_distribution }} {{ ansible_distribution_version }} ({{ ansible_os_family }})"
+
+  tasks:
+    - name: Verify | Stat current install symlink
+      ansible.builtin.stat:
+        path: "{{ bamboo_base_install_dir }}/current"
+        follow: false
+      register: bamboo_current_link
+
+    - name: Verify | Assert symlink resolves to the pinned version
+      ansible.builtin.assert:
+        that:
+          - bamboo_current_link.stat.islnk
+          - bamboo_current_link.stat.lnk_target is match('.*atlassian-bamboo-' ~ bamboo_version ~ '$')
+        fail_msg: "current -> {{ bamboo_current_link.stat.lnk_target | default('missing') }} does not match pinned atlassian-bamboo-{{ bamboo_version }}"
+        success_msg: "install symlink matches pinned version {{ bamboo_version }}"
+
+    - name: Verify | java runs
+      ansible.builtin.command: java -version
+      changed_when: false
+      register: bamboo_java_version
+      failed_when: bamboo_java_version.rc != 0
+
+    - name: Verify | Report observed java version
+      ansible.builtin.debug:
+        msg: "{{ (bamboo_java_version.stderr | default(bamboo_java_version.stdout)).splitlines() | first }}"
+
+    # ---- GOLD: manual start + HTTP proof-of-life ------------------------
+    - name: Verify | Start bamboo via its start script if not listening
+      # idempotence-safe: skip when the port already answers
+      ansible.builtin.shell: |
+        if (echo > /dev/tcp/127.0.0.1/{{ bamboo_port }}) 2>/dev/null; then
+          echo "already listening"
+        else
+          sudo -u {{ bamboo_user }} env BAMBOO_HOME={{ bamboo_home_dir }} \
+            {{ bamboo_base_install_dir }}/current/bin/start-bamboo.sh
+        fi
+      args:
+        executable: /bin/bash
+      changed_when: "'already listening' not in bamboo_start.stdout"
+      register: bamboo_start
+
+    - name: Verify | Wait for bamboo HTTP endpoint (first boot can take minutes)
+      ansible.builtin.wait_for:
+        port: "{{ bamboo_port }}"
+        timeout: 900
+        delay: 10
+
+    - name: Verify | Probe bamboo HTTP endpoint
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ bamboo_port }}/"
+        status_code: 200
+        follow_redirects: all
+        return_content: true
+      register: bamboo_http
+
+    - name: Verify | Assert Bamboo marker in HTTP response
+      ansible.builtin.assert:
+        that:
+          - "'bamboo' in bamboo_http.content | lower"
+        fail_msg: "HTTP {{ bamboo_http.status }} on :{{ bamboo_port }} without a Bamboo marker"
+        success_msg: "bamboo HTTP endpoint alive ({{ bamboo_http.status }}), version pin {{ bamboo_version }}"

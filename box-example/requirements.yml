@@ -1,0 +1,4 @@
+roles:
+  - name: softasap.sa-bamboo
+    src: https://github.com/softasap/sa-bamboo.git
+    version: master

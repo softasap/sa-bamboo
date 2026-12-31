@@ -1,42 +1,29 @@
----
-- hosts: www
-  gather_facts: False
+- name: Provision Atlassian Bamboo on a standalone box
+  hosts: www
+  gather_facts: false
+
+  vars:
+    - root_dir: "{{ playbook_dir }}"
 
   pre_tasks:
     - debug: msg="Pre tasks section"
 
-    - name: ANSIBLE PYTHON | install python 2
-      raw: test -e /usr/bin/python || (apt -qqy update && apt install -qy python-minimal)
-      become: yes
+    - name: ANSIBLE PYTHON | install python fallback if needed
+      ansible.builtin.raw: test -e /usr/bin/python3 || (apt -qqy update && apt install -qy python3-minimal)
+      become: true
 
-    - name:  UNPRIVILEGED USERS | Get acl dependency (ansible unprivileged user operations magic)
-      apt: pkg="acl"
-      become: yes
+    - name: UNPRIVILEGED USERS | Get acl dependency (ansible unprivileged user operations magic)
+      ansible.builtin.apt:
+        pkg: acl
+      become: true
 
     - name: gather facts
-      setup:
-
+      ansible.builtin.setup:
 
   roles:
-     - {
-        role: "sa-python"
-       }
-     - {
-        role: "ansible-xml"  # remove for ansible > 2.4.0
-       }
-     - {
-        role: "sa-nginx"
-       }
-     - {
-        role: "sa-bamboo",
-#        bamboo_version: 5.3,
-        option_configure_for_proxy: true,
-        option_use_pregenerated_pem: true,
-        option_serve_over_http: true,
-        bamboo_domain: "vagrant.dev",
-        bamboo_host: "bamboo"
-       }
+    - {
+        role: "sa-bamboo"
+      }
 
   tasks:
-
     - debug: msg="Tasks section"

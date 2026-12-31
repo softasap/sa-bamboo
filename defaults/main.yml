@@ -1,15 +1,46 @@
-# defaults file
-
+---
 role_dir: "{{ role_path }}"
 
 bamboo_user: bamboo
+bamboo_group: "{{ bamboo_user }}"
 
 bamboo_base_install_dir: /opt/atlassian/bamboo
 bamboo_home_dir: /home/bamboo
 
-bamboo_version: 6.2.1
-bamboo_jvm_minimum_memory: 256m
-bamboo_jvm_maximum_memory: 384m
+# Atlassian Bamboo Data Center. Legacy default 6.2.1 (2018-era, unsupported)
+# bumped to the newest patch of the 10.2 LTS line (verified live 2026-12-30:
+# tarball + .sha256 both published on product-downloads.atlassian.com without
+# any login wall). The newest platform release 13.0.x (and 12.x) requires a
+# newer JDK (13.0 needs Java 25; Java 21 support was removed) which is not
+# distro-tracked on this role's platform matrix — the Java 17 line (Bamboo
+# 10.x) stays the sane default. Any published version can be installed by
+# overriding bamboo_version (URL pattern is parameterized).
+bamboo_version: "10.2.16"
+bamboo_download_base_url: "https://product-downloads.atlassian.com/software/bamboo/downloads"
+bamboo_download_url: "{{ bamboo_download_base_url }}/atlassian-bamboo-{{ bamboo_version }}.tar.gz"
+# Published upstream alongside the tarball at {{ bamboo_download_url }}.sha256;
+# empty string skips the checksum check (e.g. for version overrides).
+bamboo_archive_sha256sum: "93abfdb6bb80f6001453c02750493075783018815532f306ac239b37bc1c0f1d"
+# Big (~433MB) distribution: bound the download so a stalled CDN never hangs
+# the play (AGENTS.md task-level bounding rule).
+bamboo_download_timeout_seconds: 900
+
+# HTTP port of the bundled Tomcat; Bamboo remote agents talk to the server
+# on 54663 (informational — the role intentionally does not manage firewall
+# rules; pair with sa-iptables/sa-nginx for that).
+bamboo_port: 8085
+
+# Bamboo 10.x requires Java 17. Distro-tracked JDK per family — mapping in
+# vars/main.yml (EL needs the -devel subpackage: plain java-17-openjdk ships
+# no javac, sa-java precedent; Debian 13 has no openjdk-17 anymore and maps
+# to openjdk-21-jdk).
+bamboo_java_package: "{{ __bamboo_java_packages_debian[ansible_distribution_major_version] | default(__bamboo_java_packages[ansible_os_family]) | default('openjdk-17-jdk') }}"
+
+# JVM sizing for the modern Bamboo line. The legacy 256m/384m defaults starve
+# Bamboo 10; these are now actually wired into the service unit via JAVA_OPTS
+# (the legacy templates declared the vars but never applied them).
+bamboo_jvm_minimum_memory: 512m
+bamboo_jvm_maximum_memory: 1g
 bamboo_jvm_stack_size: 512k
 
 nginx_http_template: "{{ role_dir }}/templates/proxy/plain_nginx.conf.j2"
@@ -23,10 +54,10 @@ option_serve_over_http: false
 bamboo_domain: "vagrant.dev"
 bamboo_host: "bamboo"
 
-ssl_key_fqdn:  "{{ bamboo_host }}.{{ bamboo_domain }}"
-ssl_key_name:  bamboo_selfsigned
+ssl_key_fqdn: "{{ bamboo_host }}.{{ bamboo_domain }}"
+ssl_key_name: bamboo_selfsigned
 ssl_cert_name: bamboo_selfsigned
 ssl_install_path: /etc/nginx
 ssl_files:
-  - "{{ssl_key_name}}.key"
-  - "{{ssl_cert_name}}.crt"
+  - "{{ ssl_key_name }}.key"
+  - "{{ ssl_cert_name }}.crt"

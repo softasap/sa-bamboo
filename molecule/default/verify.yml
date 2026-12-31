@@ -1,0 +1,142 @@
+---
+# Verify Bamboo GOLD acceptance: service genuinely ALIVE end-to-end
+# (active service + HTTP setup-wizard marker on 8085, asserted across a
+# service restart) with the actually-installed version checked against the
+# pinned bamboo_version.
+#
+# LICENSE LIMIT (documented): Bamboo starts unlicensed into the setup
+# wizard — full pipeline functionality is not provable without a license.
+# A running service + Bamboo-specific HTTP marker is the proof-of-life
+# accepted here, not a functional gap.
+- name: Verify sa-bamboo installation
+  hosts: all
+  gather_facts: true
+  become: true
+
+  pre_tasks:
+    - name: Verify | Load role defaults for the version pin
+      # verify is a separate play — role defaults are NOT loaded here
+      # (sa-redis verify-var-precedence lesson), hence the explicit load.
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../defaults/main.yml"
+
+    - name: Verify | Display expected version
+      ansible.builtin.debug:
+        msg: "expecting bamboo {{ bamboo_version }} on {{ ansible_distribution }} {{ ansible_distribution_version }} ({{ ansible_os_family }})"
+
+  tasks:
+    - name: Verify | Stat current install symlink
+      ansible.builtin.stat:
+        path: "{{ bamboo_base_install_dir }}/current"
+        follow: false
+      register: bamboo_current_link
+
+    - name: Verify | Assert symlink resolves to the pinned version
+      ansible.builtin.assert:
+        that:
+          - bamboo_current_link.stat.islnk
+          - bamboo_current_link.stat.lnk_target is match('.*atlassian-bamboo-' ~ bamboo_version ~ '$')
+        fail_msg: "current -> {{ bamboo_current_link.stat.lnk_target | default('missing') }} does not match pinned atlassian-bamboo-{{ bamboo_version }}"
+        success_msg: "install symlink matches pinned version {{ bamboo_version }}"
+
+    - name: Verify | Stat bamboo layout paths
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: bamboo_layout
+      with_items:
+        - "{{ bamboo_base_install_dir }}"
+        - "{{ bamboo_home_dir }}"
+        - "{{ bamboo_base_install_dir }}/current/bin/start-bamboo.sh"
+        - "{{ bamboo_base_install_dir }}/current/bin/stop-bamboo.sh"
+
+    - name: Verify | Assert layout exists
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item }} is missing"
+        success_msg: "{{ item.item }} exists"
+      with_items: "{{ bamboo_layout.results }}"
+
+    - name: Verify | java runs
+      ansible.builtin.command: java -version
+      changed_when: false
+      register: bamboo_java_version
+      failed_when: bamboo_java_version.rc != 0
+
+    - name: Verify | Report observed java version
+      ansible.builtin.debug:
+        msg: "{{ (bamboo_java_version.stderr | default(bamboo_java_version.stdout)).splitlines() | first }}"
+
+    - name: Verify | Collect service facts (systemd platforms)
+      ansible.builtin.service_facts:
+      when: ansible_service_mgr == 'systemd'
+
+    - name: Verify | Assert bamboo service active + enabled (systemd)
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['bamboo.service'].state == 'running'
+          - ansible_facts.services['bamboo.service'].status == 'enabled'
+        fail_msg: "bamboo.service is not running/enabled"
+        success_msg: "bamboo.service is running and enabled"
+      when:
+        - ansible_service_mgr == 'systemd'
+        - ansible_facts.services['bamboo.service'] is defined
+
+    - name: Verify | Assert bamboo service status via OpenRC (alpine)
+      ansible.builtin.command: rc-service bamboo status
+      changed_when: false
+      register: bamboo_openrc_status
+      failed_when: bamboo_openrc_status.rc != 0
+      when: ansible_service_mgr == 'openrc'
+
+    - name: Verify | Wait for bamboo HTTP endpoint (first boot can take minutes)
+      ansible.builtin.wait_for:
+        port: "{{ bamboo_port }}"
+        timeout: 900
+        delay: 10
+
+    - name: Verify | Probe bamboo HTTP endpoint
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ bamboo_port }}/"
+        status_code: 200
+        follow_redirects: all
+        return_content: true
+      register: bamboo_http
+
+    - name: Verify | Assert Bamboo marker in HTTP response
+      ansible.builtin.assert:
+        that:
+          - "'bamboo' in bamboo_http.content | lower"
+        fail_msg: "HTTP {{ bamboo_http.status }} on :{{ bamboo_port }} without a Bamboo marker"
+        success_msg: "bamboo HTTP endpoint alive ({{ bamboo_http.status }}), version pin {{ bamboo_version }}"
+
+    # ---- proof across a service restart ---------------------------------
+    - name: Verify | Restart bamboo service
+      ansible.builtin.service:
+        name: bamboo
+        state: restarted
+      when: docker_test is not defined
+
+    - name: Verify | Wait for bamboo HTTP endpoint after restart
+      ansible.builtin.wait_for:
+        port: "{{ bamboo_port }}"
+        timeout: 900
+        delay: 10
+      when: docker_test is not defined
+
+    - name: Verify | Re-probe bamboo HTTP endpoint after restart
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ bamboo_port }}/"
+        status_code: 200
+        follow_redirects: all
+        return_content: true
+      register: bamboo_http_after_restart
+      when: docker_test is not defined
+
+    - name: Verify | Assert Bamboo marker survives restart
+      ansible.builtin.assert:
+        that:
+          - "'bamboo' in bamboo_http_after_restart.content | lower"
+        fail_msg: "bamboo endpoint did not come back after restart"
+        success_msg: "bamboo alive across restart"
+      when: docker_test is not defined

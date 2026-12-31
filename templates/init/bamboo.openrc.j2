@@ -1,0 +1,37 @@
+#!/sbin/openrc-run
+# OpenRC service for Atlassian Bamboo (alpine platforms).
+# Mirrors the legacy sysv logic: start/stop through Bamboo's own control
+# scripts as the bamboo user, no pidfile (the scripts daemonize themselves).
+
+NAME="Atlassian Bamboo"
+BAMBOO_USER="{{ bamboo_user }}"
+BAMBOO_BASE="{{ bamboo_base_install_dir }}/current"
+BAMBOO_HOME="{{ bamboo_home_dir }}"
+BAMBOO_JAVA_OPTS="-Xms{{ bamboo_jvm_minimum_memory }} -Xmx{{ bamboo_jvm_maximum_memory }} -Xss{{ bamboo_jvm_stack_size }}"
+
+depend() {
+    need net
+    after firewall
+}
+
+start() {
+    ebegin "Starting ${NAME}"
+    su -l "${BAMBOO_USER}" -c "export BAMBOO_HOME=${BAMBOO_HOME} JAVA_OPTS=${BAMBOO_JAVA_OPTS}; ${BAMBOO_BASE}/bin/start-bamboo.sh" &> /dev/null
+    eend $?
+}
+
+stop() {
+    ebegin "Stopping ${NAME}"
+    su -l "${BAMBOO_USER}" -c "${BAMBOO_BASE}/bin/stop-bamboo.sh" &> /dev/null
+    sleep 5
+    eend $?
+}
+
+status() {
+    if pgrep -f "${BAMBOO_BASE}" > /dev/null 2>&1; then
+        echo "${NAME} is running"
+        return 0
+    fi
+    echo "${NAME} is not running"
+    return 3
+}
