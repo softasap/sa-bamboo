@@ -1,0 +1,20 @@
+---
+# Internal per-family package maps (do not use directly — override the
+# lazy defaults in defaults/main.yml instead, sa-java precedent).
+# Debian 13 (trixie) dropped openjdk-17 from its repos — Debian >= 13 maps
+# to openjdk-21-jdk (sa-java resolution precedent); Bamboo 10.2 on 21 is
+# validated empirically by the molecule GOLD acceptance (observed java
+# version reported in verify).
+__bamboo_java_packages:
+  Debian: openjdk-17-jdk
+  RedHat: java-17-openjdk-devel
+  Alpine: openjdk17
+__bamboo_java_packages_debian:
+  "13": openjdk-21-jdk
+
+# lxml is needed by community.general.xml for the optional reverse-proxy
+# server.xml/administration.xml patching path.
+__bamboo_lxml_packages:
+  Debian: python3-lxml
+  RedHat: python3-lxml
+  Alpine: py3-lxml

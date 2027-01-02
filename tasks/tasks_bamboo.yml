@@ -1,123 +1,190 @@
 ---
+- name: Detect init system
+  ansible.builtin.include_tasks: __detect_init_system.yml
 
-  - include: __detect_init_system.yml
+- name: Bamboo | Install distro-tracked JDK ({{ bamboo_java_package }})
+  ansible.builtin.package:
+    name: "{{ bamboo_java_package }}"
+    state: present
+  become: true
+  retries: 3
+  delay: 15
+  register: jdk_install
+  until: jdk_install is not failed
+  tags:
+    - bamboo
 
-  - name: Bamboo | Create Bamboo group
-    group: name="{{ bamboo_user }}" state="present"
-    become: yes
-    tags:
-      - bamboo
+- name: Bamboo | Create Bamboo group
+  ansible.builtin.group:
+    name: "{{ bamboo_group }}"
+    state: present
+  become: true
+  tags:
+    - bamboo
 
-  - name: Bamboo | Create Bamboo user
-    become: yes
-    user:
-      name: "{{ bamboo_user }}"
-      group: "{{ bamboo_user }}"
-      comment: "Bamboo user"
-      home: "{{ bamboo_home_dir }}"
-      shell: "/bin/bash"
-      createhome: "yes"
-    tags:
-      - bamboo
+- name: Bamboo | Create Bamboo user
+  ansible.builtin.user:
+    name: "{{ bamboo_user }}"
+    group: "{{ bamboo_group }}"
+    comment: "Bamboo user"
+    home: "{{ bamboo_home_dir }}"
+    shell: "/bin/bash"
+    createhome: true
+  become: true
+  tags:
+    - bamboo
 
-  - name: Bamboo | Ensure Bamboo directories exist and have proper rights
-    become: yes
-    file:
-      path: "{{ item }}"
-      owner: bamboo
-      group: root
-      mode: 0755
-      state: directory
-    with_items:
-      - "{{ bamboo_base_install_dir }}"
-      - "{{ bamboo_home_dir }}"
-    tags:
-      - bamboo
+- name: Bamboo | Ensure Bamboo directories exist and have proper rights
+  ansible.builtin.file:
+    path: "{{ item }}"
+    owner: "{{ bamboo_user }}"
+    group: root
+    mode: "0755"
+    state: directory
+  with_items:
+    - "{{ bamboo_base_install_dir }}"
+    - "{{ bamboo_home_dir }}"
+  become: true
+  tags:
+    - bamboo
 
-  - name: Bamboo | Download Bamboo artifact
-    get_url:
-      url: "https://www.atlassian.com/software/bamboo/downloads/binary/atlassian-bamboo-{{ bamboo_version }}.tar.gz"
-      dest: "/tmp/bamboo.tar.gz"
-      sha256sum: "{{ bamboo_archive_sha256sum | default(omit) }}"
-      validate_certs: no
-    become: yes
-    tags:
-      - bamboo
+- name: Bamboo | Download Bamboo artifact (~433MB, bounded)
+  ansible.builtin.get_url:
+    url: "{{ bamboo_download_url }}"
+    dest: "/tmp/atlassian-bamboo-{{ bamboo_version }}.tar.gz"
+    mode: "0644"
+    timeout: "{{ bamboo_download_timeout_seconds }}"
+    checksum: "{{ ('sha256:' ~ bamboo_archive_sha256sum) if bamboo_archive_sha256sum | length > 0 else omit }}"
+  become: true
+  retries: 2
+  delay: 20
+  register: bamboo_download
+  until: bamboo_download is not failed
+  tags:
+    - bamboo
 
-  - name: Bamboo | Unpack bamboo artifact
-    unarchive:
-      src: "/tmp/bamboo.tar.gz"
-      dest: "{{ bamboo_base_install_dir }}"
-      owner: bamboo
-      group: root
-      mode: 0755
-      remote_src: yes
-      creates: "{{ bamboo_base_install_dir }}/atlassian-bamboo-{{ bamboo_version }}"
-    become: yes
-    tags:
-      - bamboo
+- name: Bamboo | Unpack bamboo artifact
+  ansible.builtin.unarchive:
+    src: "/tmp/atlassian-bamboo-{{ bamboo_version }}.tar.gz"
+    dest: "{{ bamboo_base_install_dir }}"
+    owner: "{{ bamboo_user }}"
+    group: root
+    mode: "0755"
+    remote_src: true
+    creates: "{{ bamboo_base_install_dir }}/atlassian-bamboo-{{ bamboo_version }}"
+  become: true
+  tags:
+    - bamboo
 
-  - name: Bamboo | Link version
-    file:
-      src: "{{ bamboo_base_install_dir }}/atlassian-bamboo-{{ bamboo_version }}"
-      dest: "{{ bamboo_base_install_dir }}/current"
-      state: link
-      owner: bamboo
-      group: root
-    become: yes
-    tags:
-      - bamboo
+- name: Bamboo | Link version
+  ansible.builtin.file:
+    src: "{{ bamboo_base_install_dir }}/atlassian-bamboo-{{ bamboo_version }}"
+    dest: "{{ bamboo_base_install_dir }}/current"
+    state: link
+    owner: "{{ bamboo_user }}"
+    group: root
+  become: true
+  notify: Restart bamboo
+  tags:
+    - bamboo
 
-  - block:
+# Kept from the legacy role (Bamboo 5.3-era guard): inserts the shebang only
+# when a script has no '#' line at all; on modern distributions start/stop
+# scripts already begin with '#!/bin/sh', so this is a harmless no-op.
+- name: Bamboo | Workaround (5.3), ensure that control scripts start with hashbang(!sic)
+  ansible.builtin.lineinfile:
+    dest: "{{ item }}"
+    regexp: "^#"
+    insertbefore: BOF
+    line: "#!/bin/sh"
+  become: true
+  with_items:
+    - "{{ bamboo_base_install_dir }}/current/bin/start-bamboo.sh"
+    - "{{ bamboo_base_install_dir }}/current/bin/stop-bamboo.sh"
+  tags:
+    - bamboo
 
-    - name: Bamboo | Workaround (5.3), ensure that control scripts start with hashbang(!sic)
-      lineinfile:
-         dest: "{{ item }}"
-         regexp: '^#'
-         insertbefore: BOF
-         line: '#!/bin/sh'
-      become: yes
-      with_items:
-        - "{{ bamboo_base_install_dir }}/current/bin/start-bamboo.sh"
-        - "{{ bamboo_base_install_dir }}/current/bin/stop-bamboo.sh"
+- name: Bamboo | Template systemd unit
+  ansible.builtin.template:
+    src: init/bamboo.service.j2
+    dest: /etc/systemd/system/bamboo.service
+    mode: "0644"
+  become: true
+  notify: Restart bamboo
+  when: upstart_system == "systemd"
+  tags:
+    - bamboo
 
-    - name: Bamboo | Template SystemD script
-      template: src="{{ role_dir }}/templates/init/bamboo.service.j2" dest="/etc/systemd/system/bamboo.service"
-      become: yes
-      tags:
-        - bamboo
+- name: Bamboo | Template OpenRC init script (alpine)
+  ansible.builtin.template:
+    src: init/bamboo.openrc.j2
+    dest: /etc/init.d/bamboo
+    mode: "0755"
+  become: true
+  notify: Restart bamboo
+  when: upstart_system == "openrc"
+  tags:
+    - bamboo
 
-    when: upstart_system == "systemd"
+# Legacy sysv/upstart path kept for non-systemd, non-openrc platforms.
+- name: Bamboo | Template init.d script
+  ansible.builtin.template:
+    src: init/bamboo.init.j2
+    dest: /etc/init.d/bamboo
+    mode: "u=rwx,g=rx,o=rx"
+  become: true
+  when: upstart_system not in ["systemd", "openrc"]
+  tags:
+    - bamboo
 
-  - block:
+- name: Bamboo | Populate rc.d (debian family)
+  ansible.builtin.command: update-rc.d bamboo defaults
+  changed_when: false
+  when:
+    - upstart_system not in ["systemd", "openrc"]
+    - ansible_os_family == "debian"
+  become: true
+  tags:
+    - bamboo
 
-      - name: Bamboo | Template init.d script
-        template: src="{{ role_dir }}/templates/init/bamboo.init.j2" dest="/etc/init.d/bamboo" mode="u=rwx,g=rx,o=rx"
-        become: yes
-        tags:
-          - bamboo
+- name: Bamboo | Populate rc.d (redhat family)  # noqa: command-instead-of-module
+  ansible.builtin.command: /sbin/chkconfig --add bamboo  # legacy sysv path, kept for non-systemd platforms
+  changed_when: false
+  when:
+    - upstart_system not in ["systemd", "openrc"]
+    - ansible_os_family == "redhat"
+  become: true
+  tags:
+    - bamboo
 
-      - name: Bamboo | Populate rc.d
-        shell: update-rc.d bamboo defaults
-        when: ansible_os_family == "debian"
-        become: yes
-        tags:
-          - bamboo
-          - skip_ansible_lint
+# The generic service module reports changed unconditionally for custom
+# OpenRC scripts (observed: bamboo already running + enabled, module still
+# changed=true on every run → idempotence failure on alpine). Manage OpenRC
+# explicitly with guarded commands; systemd/sysv keep the service module.
+- name: Bamboo | Enable and start service
+  become: true
+  when: docker_test is not defined
+  tags:
+    - bamboo
+  block:
 
-      - name: Bamboo | Populate rc.d
-        shell: /sbin/chkconfig --add bamboo
-        when: ansible_os_family == "redhat"
-        become: yes
-        tags:
-          - bamboo
-          - skip_ansible_lint
+    - name: Bamboo | Enable and start service (systemd/sysv)
+      ansible.builtin.service:
+        name: bamboo
+        state: started
+        enabled: true
+      when: upstart_system != "openrc"
 
-    when: upstart_system == "upstart"
+    - name: Bamboo | Enable bamboo at default runlevel (openrc)
+      ansible.builtin.command: rc-update add bamboo default
+      register: bamboo_rcupdate
+      changed_when: "'already installed' not in bamboo_rcupdate.stdout"
+      failed_when: bamboo_rcupdate.rc not in [0, 1]
+      when: upstart_system == "openrc"
 
-  - name: Bamboo | Enable and start service
-    service: name="bamboo" state="restarted" enabled="yes"
-    when: docker_test is not defined
-    become: yes
-    tags:
-     - bamboo
+    - name: Bamboo | Start bamboo (openrc)
+      ansible.builtin.command: rc-service bamboo start
+      register: bamboo_rcstart
+      # openrc writes the "already been started" warning to stderr
+      changed_when: "'already been started' not in (bamboo_rcstart.stdout ~ bamboo_rcstart.stderr)"
+      when: upstart_system == "openrc"

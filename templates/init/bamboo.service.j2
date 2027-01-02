@@ -4,10 +4,12 @@ After=syslog.target network.target
 
 [Service]
 Type=forking
-User={{bamboo_user}}
+User={{ bamboo_user }}
 ExecStart={{ bamboo_base_install_dir }}/current/bin/start-bamboo.sh
 ExecStop={{ bamboo_base_install_dir }}/current/bin/stop-bamboo.sh
 Environment="BAMBOO_HOME={{ bamboo_home_dir }}"
+Environment="JAVA_OPTS=-Xms{{ bamboo_jvm_minimum_memory }} -Xmx{{ bamboo_jvm_maximum_memory }} -Xss{{ bamboo_jvm_stack_size }}"
+TimeoutStartSec=300
 
 [Install]
 WantedBy=multi-user.target
