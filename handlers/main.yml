@@ -1,8 +1,7 @@
 ---
-
-  - name: restart bamboo
-    service: name="bamboo" state="restarted"
-    when: docker_test is not defined
-    become: true
-    tags:
-      - bamboo
+- name: Restart bamboo
+  ansible.builtin.service:
+    name: bamboo
+    state: restarted
+  when: docker_test is not defined
+  become: true

@@ -1,17 +1,10 @@
 ---
-  - name: USE | Detect upstart system
-    shell: |
-      if [[ `/sbin/init --version 2> /dev/null` =~ upstart ]]; then echo upstart;
-      elif [[ `systemctl` =~ -\.mount ]]; then echo systemd;
-      elif [[ -f /etc/init.d/cron && ! -h /etc/init.d/cron ]]; then echo sysv-init;
-      else echo {{ ansible_service_mgr | default('UNKNOWN') }};
-      fi
-    become: yes
-    changed_when: False
-    args:
-      executable: /bin/bash
-    register: upstart_detect_raw
-
-  - name: USE | Detect upstart system and set fact
-    set_fact:
-      upstart_system: "{{ upstart_detect_raw.stdout }}"
+# Legacy roles detected the init system with a shell probe (/sbin/init
+# --version, systemctl introspection). All supported platforms expose the
+# manager reliably via gathered facts; the upstart_system fact name is kept
+# so the branch layout stays stable. systemd | openrc | upstart(sysv fallback)
+- name: USE | Resolve init system from gathered facts
+  ansible.builtin.set_fact:
+    upstart_system: >-
+      {{ 'systemd' if ansible_service_mgr == 'systemd'
+         else ('openrc' if ansible_service_mgr == 'openrc' else 'upstart') }}

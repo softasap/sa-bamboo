@@ -17,21 +17,22 @@ set -e
 # Name of app ( bamboo, Confluence, etc )
 APP=bamboo
 # Name of the user to run as
-USER={{bamboo_user}}
+USER={{ bamboo_user }}
 # Location of application's bin directory
 BASE={{ bamboo_base_install_dir }}/current
 BAMBOO_HOME={{ bamboo_home_dir }}
+JAVA_OPTS="-Xms{{ bamboo_jvm_minimum_memory }} -Xmx{{ bamboo_jvm_maximum_memory }} -Xss{{ bamboo_jvm_stack_size }}"
 
 case "$1" in
   # Start command
   start)
     echo "Starting $APP"
-    /bin/su - $USER -c "export BAMBOO_HOME=${BAMBOO_HOME}; $BASE/bin/startup.sh &> /dev/null"
+    /bin/su - $USER -c "export BAMBOO_HOME=${BAMBOO_HOME} JAVA_OPTS=${JAVA_OPTS}; $BASE/bin/start-bamboo.sh &> /dev/null"
     ;;
   # Stop command
   stop)
     echo "Stopping $APP"
-    /bin/su - $USER -c "$BASE/bin/shutdown.sh &> /dev/null"
+    /bin/su - $USER -c "$BASE/bin/stop-bamboo.sh &> /dev/null"
     echo "$APP stopped successfully"
     ;;
    # Restart command

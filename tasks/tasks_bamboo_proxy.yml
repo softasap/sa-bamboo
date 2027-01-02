@@ -1,29 +1,27 @@
-#  - name: Proxy | Copy SSL Certificates
-#    copy: src={{ssl_dir_path}}/{{item}} dest={{ ssl_install_path }}/{{item}}
-#    with_items: "{{ssl_files}}"
-#    become: yes
-#    tags:
-#      - proxy
-#      - update
+---
+# Optional reverse-proxy path (option_configure_for_proxy, default false).
+# Preserves the legacy logic: nginx vhost (http or https), optional
+# self-signed certificate + dhparam, then Tomcat-level patching of
+# server.xml (scheme / proxyPort) and administration.xml (myBaseUrl).
+# Requires nginx to be present (pair with softasap.sa-nginx).
+- name: Proxy | Install lxml (needed by community.general.xml)
+  ansible.builtin.package:
+    name: "{{ __bamboo_lxml_packages[ansible_os_family] | default('python3-lxml') }}"
+    state: present
+  become: true
 
-  - name: Install dependencies
-    shell: pip install -U lxml
-    become: yes
-    tags:
-      - skip_ansible_lint
+- name: Proxy | Check instance provisioned
+  ansible.builtin.stat:
+    path: "{{ bamboo_home_dir }}/xml-data/configuration/administration.xml"
+  changed_when: false
+  register: instance_provisioned
 
-  - name: Check instance provisioned
-    shell: test -e {{ bamboo_home_dir }}/xml-data/configuration/administration.xml
-    ignore_errors: true
-    changed_when: False
-    register: instance_provisioned
-    tags:
-      - skip_ansible_lint
+- name: Proxy | TLS certificates for the https proxy path
+  when: not option_serve_over_http
+  block:
 
-  - block:
-
-    - name: Proxy | TEMPORARY - generate self-signed certificate
-      include_tasks: "__create_selfsigned_cert.yml"
+    - name: Proxy | Generate self-signed certificate
+      ansible.builtin.include_tasks: "__create_selfsigned_cert.yml"
       vars:
         fqdn: "{{ ssl_key_fqdn }}"
         key: "{{ ssl_key_name }}"
@@ -34,111 +32,138 @@
         - update
 
     - name: Proxy | Generate nginx dhparam.pem if not exists
-      command: openssl dhparam -out {{ ssl_install_path }}/dhparam.pem 4096 creates={{ ssl_install_path }}/dhparam.pem
+      ansible.builtin.command: openssl dhparam -out {{ ssl_install_path }}/dhparam.pem 4096
+      args:
+        creates: "{{ ssl_install_path }}/dhparam.pem"
       when: not option_use_pregenerated_pem
-      become: yes
-      tags: proxy
-
-    - name: Proxy | Temporary - use pregenerated pem
-      copy: src={{ role_dir }}/files/nginx/dhparam.pem dest={{ ssl_install_path }}/dhparam.pem
-      when: option_use_pregenerated_pem
-      become: yes
+      become: true
       tags:
         - proxy
 
-    when: not option_serve_over_http
+    - name: Proxy | Temporary - use pregenerated pem
+      ansible.builtin.copy:
+        src: "{{ role_dir }}/files/nginx/dhparam.pem"
+        dest: "{{ ssl_install_path }}/dhparam.pem"
+        mode: "0644"
+      when: option_use_pregenerated_pem
+      become: true
+      tags:
+        - proxy
 
-  - name: Proxy | Copy Nginx configuration (http)
-    template: src="{{ nginx_http_template }}" dest="/etc/nginx/sites-available/{{ nginx_site_name }}"
-    when: option_serve_over_http
-    become: yes
-    tags:
-      - proxy
-      - update
+- name: Proxy | Copy Nginx configuration (http)
+  ansible.builtin.template:
+    src: "{{ nginx_http_template }}"
+    dest: "/etc/nginx/sites-available/{{ nginx_site_name }}"
+    mode: "0644"
+  notify: restart bamboo
+  when: option_serve_over_http
+  become: true
+  tags:
+    - proxy
+    - update
 
-  - name: Proxy | Copy Nginx configuration (https)
-    template: src="{{ nginx_https_template }}" dest="/etc/nginx/sites-available/{{ nginx_site_name }}"
-    when: not option_serve_over_http
-    become: yes
-    tags:
-      - proxy
-      - update
+- name: Proxy | Copy Nginx configuration (https)
+  ansible.builtin.template:
+    src: "{{ nginx_https_template }}"
+    dest: "/etc/nginx/sites-available/{{ nginx_site_name }}"
+    mode: "0644"
+  notify: restart bamboo
+  when: not option_serve_over_http
+  become: true
+  tags:
+    - proxy
+    - update
 
-  - name: Proxy | Enable website
-    command: "ln -fs /etc/nginx/sites-available/{{ nginx_site_name }} /etc/nginx/sites-enabled/{{ nginx_site_name }}"
-    become: yes
-    tags:
-      - proxy
-      - skip_ansible_lint
+- name: Proxy | Enable website
+  ansible.builtin.file:
+    src: "/etc/nginx/sites-available/{{ nginx_site_name }}"
+    dest: "/etc/nginx/sites-enabled/{{ nginx_site_name }}"
+    state: link
+    force: true
+  become: true
+  tags:
+    - proxy
+    - update
 
-  - name: Proxy | Restart Nginx
-    service: name=nginx state=reloaded enabled=yes
-    become: yes
-    tags:
-      - proxy
-      - update
+- name: Proxy | Restart Nginx
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded
+    enabled: true
+  become: true
+  tags:
+    - proxy
+    - update
 
-  - block:
+- name: Proxy | Patch Tomcat connector and base URL for https
+  when: not option_serve_over_http
+  block:
 
-      - name: "Patch {{ bamboo_base_install_dir }}/current/conf/server.xml for https"
-        xml:
-          path: "{{ bamboo_base_install_dir }}/current/conf/server.xml"
-          xpath: /Server/Service[@name='Catalina']/Connector[@port='8085']
-          attribute: scheme
-          value: "https"
-        become: yes
+    - name: Patch Tomcat connector scheme for https
+      community.general.xml:
+        path: "{{ bamboo_base_install_dir }}/current/conf/server.xml"
+        xpath: /Server/Service[@name='Catalina']/Connector[@port='8085']
+        attribute: scheme
+        value: "https"
+      become: true
 
-      - name: "Patch {{ bamboo_base_install_dir }}/current/conf/server.xml for https"
-        xml:
-          path: "{{ bamboo_base_install_dir }}/current/conf/server.xml"
-          xpath: /Server/Service[@name='Catalina']/Connector[@port='8085']
-          attribute: proxy_port
-          value: "443"
-        become: yes
+    - name: Patch Tomcat connector proxy_port for https
+      community.general.xml:
+        path: "{{ bamboo_base_install_dir }}/current/conf/server.xml"
+        xpath: /Server/Service[@name='Catalina']/Connector[@port='8085']
+        attribute: proxy_port
+        value: "443"
+      become: true
 
+    - name: Patch administration.xml base URL for https
+      community.general.xml:
+        path: "{{ bamboo_home_dir }}/xml-data/configuration/administration.xml"
+        xpath: /AdministrationConfiguration/myBaseUrl
+        value: "https://{{ ssl_key_fqdn }}"
+      become: true
+      when: instance_provisioned.stat.exists
 
-      - name: Patch {{ bamboo_home_dir }}/xml-data/configuration/administration.xml for https
-        xml:
-          path: "{{ bamboo_home_dir }}/xml-data/configuration/administration.xml"
-          xpath: /AdministrationConfiguration/myBaseUrl
-          value: "https://{{ ssl_key_fqdn }}"
-        become: yes
-        when: not instance_provisioned | failed
+    - name: Bamboo | Restart Bamboo
+      ansible.builtin.service:
+        name: bamboo
+        state: restarted
+        enabled: true
+      become: true
+      when: docker_test is not defined
 
-    when: not option_serve_over_http
+- name: Proxy | Patch Tomcat connector and base URL for http
+  when: option_serve_over_http
+  block:
 
-
-  - block:
-
-    - name: "Patch {{ bamboo_base_install_dir }}/current/conf/server.xml for http"
-      xml:
+    - name: Patch Tomcat connector scheme for http
+      community.general.xml:
         path: "{{ bamboo_base_install_dir }}/current/conf/server.xml"
         xpath: /Server/Service[@name='Catalina']/Connector[@port='8085']
         attribute: scheme
         value: "http"
-      become: yes
+      become: true
 
-    - name: "Patch {{ bamboo_base_install_dir }}/current/conf/server.xml for http"
-      xml:
+    - name: Patch Tomcat connector proxy_port for http
+      community.general.xml:
         path: "{{ bamboo_base_install_dir }}/current/conf/server.xml"
         xpath: /Server/Service[@name='Catalina']/Connector[@port='8085']
         attribute: proxy_port
+        value: ""
         state: absent
-      become: yes
+      become: true
 
-    - name: Patch {{ bamboo_home_dir }}/xml-data/configuration/administration.xml for http
-      xml:
+    - name: Patch administration.xml base URL for http
+      community.general.xml:
         path: "{{ bamboo_home_dir }}/xml-data/configuration/administration.xml"
         xpath: /AdministrationConfiguration/myBaseUrl
         value: "http://{{ bamboo_host }}.{{ bamboo_domain }}"
-      become: yes
-      when: not instance_provisioned | failed
+      become: true
+      when: instance_provisioned.stat.exists
 
-    when: option_serve_over_http
-
-  - name: Proxy | Restart Bamboo
-    service: name=bamboo state=restarted enabled=yes
-    become: yes
-    tags:
-      - proxy
-      - update
+    - name: Bamboo | Restart Bamboo
+      ansible.builtin.service:
+        name: bamboo
+        state: restarted
+        enabled: true
+      become: true
+      when: docker_test is not defined

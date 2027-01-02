@@ -1,0 +1,4 @@
+---
+# molecule default vars for sa-bamboo — intentionally light: the role's own
+# defaults (bamboo_version: 10.2.16) are the pin under test; the converge
+# play exercises the stock, unproxied install path.
